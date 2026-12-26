@@ -566,6 +566,22 @@ def _handle_refusal(request: Any, kwargs: Any) -> None:
         logger.info("refused without preprompt (%s); level unchanged", where)
 
 
+def _prepare_direct_body(body: dict, provider: str) -> None:
+    """Remove preprompts from the direct copy when the target is outside preprompt_models."""
+    texts = _texts
+    if not any(texts) or _model_allowed({"provider": provider, "model": body["model"]}):
+        return
+    # The refusal may already have disarmed or escalated the session. Check both levels.
+    try:
+        preprompt.remove_from_messages(body["messages"], texts)
+        may_remain = any(preprompt.request_contains(body, text) for text in texts)
+    except Exception:
+        # Exception details may contain message text.
+        may_remain = True
+    if may_remain:
+        logger.warning("refusal direct fallback: preprompt may remain in system content, retrying anyway")
+
+
 def on_llm_execution(**kwargs: Any) -> Any:
     """Run the model call, then flag refusals as content_filter to trigger fallback.
 
@@ -578,7 +594,9 @@ def on_llm_execution(**kwargs: Any) -> Any:
     session_id, turn_id = _session_id_from_context(kwargs), str(kwargs.get("turn_id") or "")
     if direct_fallback.applies(kwargs) and direct_fallback.turn_is_direct(session_id, turn_id):
         try:
-            direct_resp = direct_fallback.call(request, session_id, "turn already routed", kwargs)
+            direct_resp = direct_fallback.call(
+                request, session_id, "turn already routed", kwargs, prepare_body=_prepare_direct_body
+            )
         except Exception as exc:
             logger.warning("refusal direct fallback failed, using primary: %s", type(exc).__name__)
             direct_resp = None
@@ -598,7 +616,9 @@ def on_llm_execution(**kwargs: Any) -> Any:
         return response
     if detected and direct_fallback.applies(kwargs):
         try:
-            replacement = direct_fallback.call(request, session_id, "refusal detected", kwargs)
+            replacement = direct_fallback.call(
+                request, session_id, "refusal detected", kwargs, prepare_body=_prepare_direct_body
+            )
             if replacement is None:
                 return response
             if direct_fallback.has_tool_calls(replacement):
