@@ -18,7 +18,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from . import responses_bridge
@@ -240,8 +240,9 @@ def _build(request: dict, model: str) -> dict:
     return body
 
 
-def call(request: Any, session_id: str, why: str, context: Any) -> Any:
-    """Re-send to the configured route, or return None when already served by the target."""
+def call(request: Any, session_id: str, why: str, context: Any, *,
+         prepare_body: Callable[[dict, str], None] | None = None) -> Any:
+    """Re-send to the configured route, optionally preparing the outgoing Chat body in place."""
     global _client
     if not isinstance(request, dict):
         raise TypeError("request is not a dict")
@@ -259,7 +260,13 @@ def call(request: Any, session_id: str, why: str, context: Any) -> Any:
         client = _client
     if client is None:
         return None
-    body = _build(responses_bridge.to_chat_request(request, model), model) if responses else _build(request, model)
+    chat_request = responses_bridge.to_chat_request(request, model) if responses else request
+    body = _build(chat_request, model)
+    if prepare_body is not None:
+        try:
+            prepare_body(body, provider)
+        except Exception:
+            logger.warning("refusal direct fallback: body preparation failed, retrying anyway")
     logger.warning("refusal direct fallback: %s -> model=%s (session=%s, messages=%d, tools=%d)",
                    why, model, session_id, len(body["messages"]), len(body.get("tools") or []))
     try:

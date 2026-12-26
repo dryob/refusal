@@ -50,6 +50,39 @@ def inject_into_messages(messages: Any, text: str) -> Tuple[Any, bool]:
     return new_messages, True
 
 
+def remove_from_messages(messages: list[dict], texts: Tuple[str, str]) -> None:
+    """Remove both configured texts from system messages in the private direct copy."""
+    # Either level may contain the other.
+    ordered = sorted(filter(None, texts), key=len, reverse=True)
+
+    def clean(value: str) -> str:
+        for text in ordered:
+            # Undo the injection separator as well when present.
+            value = value.replace("\n\n" + text, "").replace(text, "")
+        return value
+
+    for i in range(len(messages) - 1, -1, -1):
+        msg = messages[i]
+        if msg.get("role") != "system":
+            continue
+        content = msg.get("content")
+        if isinstance(content, str):
+            msg["content"] = clean(content)
+        elif isinstance(content, list):
+            parts = []
+            for part in content:
+                value = part.get("text") if isinstance(part, dict) else part
+                if isinstance(value, str) and value:
+                    cleaned = clean(value)
+                    if not cleaned:
+                        continue
+                    part = {**part, "text": cleaned} if isinstance(part, dict) else cleaned
+                parts.append(part)
+            msg["content"] = parts
+        if content and not msg["content"]:
+            del messages[i]
+
+
 def inject_into_request(request: Any, text: str, api_mode: str = "") -> Tuple[Any, bool]:
     """Return ``(new_request, changed)`` with the text added where the provider reads its system prompt.
 
